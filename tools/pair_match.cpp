@@ -11,7 +11,12 @@
 // Players come from gomoku.cfg in the working directory (player 1 = A,
 // player 2 = B), as for `gomoku --simulation`.
 //
-// Usage: pair_match <pairs> <csv> [plies] [seed]
+// Usage: pair_match <pairs> <csv> [plies] [seed] [cpu <threads_a> <threads_b>]
+//   cpu: runs the model on the CPU. Before each move LibTorch is set to the
+//        mover's intra-op thread count (threads_a for A, threads_b for B), so
+//        one player can spread every evaluation over several cores while the
+//        other evaluates on one core per MCTS worker. Openings are sampled
+//        with one thread so they do not depend on these settings.
 // Writes one CSV row per game: pair, opening moves, A's color, winner, moves.
 
 #include <cstdint>
@@ -24,6 +29,8 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#include <ATen/Parallel.h>
 
 #include "ai_player.h"
 #include "configuration.h"
@@ -58,18 +65,28 @@ struct GameResult {
   int moves = 0;
 };
 
+// A player and the LibTorch intra-op threads it searches with (0 = leave the
+// setting alone).
+struct Seat {
+  AIPlayer* player;
+  int torch_threads;
+};
+
 // Plays one game from `opening` and returns the winner's color.
-GameResult PlayGame(const std::vector<Action>& opening, AIPlayer& black,
-                    AIPlayer& white) {
+GameResult PlayGame(const std::vector<Action>& opening, Seat black,
+                    Seat white) {
   GamePosition position;
   for (Action action : opening) position.PlayMove(action);
-  black.Reset();
-  white.Reset();
+  black.player->Reset();
+  white.player->Reset();
 
   while (!position.is_terminal()) {
-    AIPlayer& mover =
+    const Seat& seat =
         position.current_player() == Player::kBlack ? black : white;
-    AIPlayer& other = &mover == &black ? white : black;
+    AIPlayer& mover = *seat.player;
+    AIPlayer& other =
+        &mover == black.player ? *white.player : *black.player;
+    if (seat.torch_threads > 0) at::set_num_threads(seat.torch_threads);
     const std::optional<Action> action = mover.PickMove(position);
     if (!action) break;
     position.PlayMove(*action);
@@ -92,8 +109,10 @@ std::string MovesText(const std::vector<Action>& moves) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 3) {
-    std::cerr << "Usage: pair_match <pairs> <csv> [plies] [seed]\n";
+  const bool cpu = argc > 5 && std::string(argv[5]) == "cpu";
+  if (argc < 3 || (argc > 5 && (!cpu || argc != 8))) {
+    std::cerr << "Usage: pair_match <pairs> <csv> [plies] [seed] "
+                 "[cpu <threads_a> <threads_b>]\n";
     return 1;
   }
   const int pairs = std::atoi(argv[1]);
@@ -101,6 +120,12 @@ int main(int argc, char** argv) {
   const int plies = argc > 3 ? std::atoi(argv[3]) : 6;
   const std::uint32_t seed =
       argc > 4 ? static_cast<std::uint32_t>(std::atoll(argv[4])) : 2026;
+  const int threads_a = cpu ? std::atoi(argv[6]) : 0;
+  const int threads_b = cpu ? std::atoi(argv[7]) : 0;
+  if (cpu && (threads_a <= 0 || threads_b <= 0)) {
+    std::cerr << "threads_a and threads_b must be positive\n";
+    return 1;
+  }
 
   try {
     const Configuration config;
@@ -110,11 +135,14 @@ int main(int argc, char** argv) {
     options_a.num_sampling_moves = 0;
     options_b.num_sampling_moves = 0;
 
-    auto network = std::make_shared<PolicyValueNetwork>("model/alpha-zero.pt");
+    auto network = std::make_shared<PolicyValueNetwork>(
+        "model/alpha-zero.pt", cpu ? PolicyValueNetwork::Device::kCpu
+                                   : PolicyValueNetwork::Device::kCuda);
     AIPlayer a(network, options_a);
     AIPlayer b(network, options_b);
 
     // Distinct openings from a fixed seed.
+    if (cpu) at::set_num_threads(1);
     std::mt19937 random(seed);
     std::vector<std::vector<Action>> openings;
     std::set<std::vector<Action>> seen;
@@ -132,9 +160,11 @@ int main(int argc, char** argv) {
     for (int pair = 0; pair < pairs; ++pair) {
       for (Player a_color : {Player::kBlack, Player::kWhite}) {
         const bool a_black = a_color == Player::kBlack;
+        const Seat seat_a{&a, threads_a};
+        const Seat seat_b{&b, threads_b};
         const GameResult game =
-            a_black ? PlayGame(openings[pair], a, b)
-                    : PlayGame(openings[pair], b, a);
+            a_black ? PlayGame(openings[pair], seat_a, seat_b)
+                    : PlayGame(openings[pair], seat_b, seat_a);
         std::string winner = "draw";
         if (game.winner) winner = *game.winner == a_color ? "a" : "b";
         a_points2 += winner == "a" ? 2 : winner == "draw" ? 1 : 0;

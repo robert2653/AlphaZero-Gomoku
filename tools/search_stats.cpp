@@ -6,11 +6,16 @@
 // then paired comparisons: within each round, time(a) / time(b), and how many
 // rounds `b` was faster. Every run is also written to a CSV file.
 //
-// Usage: search_stats [rounds] [playouts] [csv] [compare|grid]
+// Usage: search_stats [rounds] [playouts] [csv] [compare|grid|cpu]
 //   compare: the workers vs one-thread batching comparisons (default)
 //   grid:    every K (threads) x B (batch size) in {1, 2, 4, 8, 16} with
 //            B <= K, plus one thread filling each B, printed as a table
-// Uses model/alpha-zero.pt on CUDA.
+//   cpu:     runs the model on the CPU and compares two ways to spend the
+//            same cores: MCTS workers that each evaluate on one core
+//            (BatchSource::kDirect, LibTorch limited to one thread), against
+//            one MCTS thread whose every evaluation LibTorch spreads over
+//            the cores (intra-op threads)
+// compare and grid use model/alpha-zero.pt on CUDA.
 
 #include <algorithm>
 #include <chrono>
@@ -25,6 +30,8 @@
 #include <string>
 #include <vector>
 
+#include <ATen/Parallel.h>
+
 #include "mcts.h"
 #include "policy_value_network.h"
 
@@ -35,6 +42,8 @@ using Clock = std::chrono::steady_clock;
 struct Config {
   std::string name;
   SearchOptions options;
+  // LibTorch intra-op threads for this configuration; 0 leaves it unchanged.
+  int torch_threads = 0;
 };
 
 struct Stats {
@@ -87,6 +96,24 @@ Config Sequential(int batch, int playouts) {
   return config;
 }
 
+// CPU: `threads` MCTS workers, each evaluating on one core by itself.
+Config Direct(int threads, int playouts) {
+  Config config{"mcts " + std::to_string(threads) + " threads", {}, 1};
+  config.options.num_threads = threads;
+  config.options.num_playouts = playouts;
+  config.options.parallel_mode = ParallelMode::kWuPuct;
+  config.options.batch_source = BatchSource::kDirect;
+  return config;
+}
+
+// CPU: one MCTS thread; LibTorch spreads each evaluation over `cores`.
+Config IntraOp(int cores, int playouts) {
+  Config config{"torch " + std::to_string(cores) + " cores", {}, cores};
+  config.options.num_playouts = playouts;
+  config.options.parallel_mode = ParallelMode::kWuPuct;
+  return config;
+}
+
 GamePosition Opening() {
   GamePosition position;
   for (Action action : {ToAction(7, 7), ToAction(7, 8), ToAction(8, 7),
@@ -102,7 +129,9 @@ int main(int argc, char** argv) {
   const int rounds = argc > 1 ? std::atoi(argv[1]) : 30;
   const int playouts = argc > 2 ? std::atoi(argv[2]) : 800;
   const std::string csv_path = argc > 3 ? argv[3] : "search_stats.csv";
-  const bool grid = argc > 4 && std::string(argv[4]) == "grid";
+  const std::string mode = argc > 4 ? argv[4] : "compare";
+  const bool grid = mode == "grid";
+  const bool cpu = mode == "cpu";
 
   std::vector<Config> configs;
   // Paired comparisons: {a, b} reports time(a) / time(b).
@@ -112,8 +141,25 @@ int main(int argc, char** argv) {
   constexpr int kNumSizes = std::size(kSizes);
   int grid_index[kNumSizes][kNumSizes];
   int sequential_index[kNumSizes];
+  // cpu: direct_index[i] / intra_index[i] for kCores[i] cores; intra_index[0]
+  // is the same run as direct_index[0] (one thread, one core).
+  constexpr int kCores[] = {1, 2, 4, 6, 8, 10, 12, 16, 20};
+  constexpr int kNumCores = std::size(kCores);
+  int direct_index[kNumCores];
+  int intra_index[kNumCores];
 
-  if (grid) {
+  if (cpu) {
+    for (int i = 0; i < kNumCores; ++i) {
+      direct_index[i] = static_cast<int>(configs.size());
+      configs.push_back(Direct(kCores[i], playouts));
+    }
+    intra_index[0] = direct_index[0];
+    for (int i = 1; i < kNumCores; ++i) {
+      intra_index[i] = static_cast<int>(configs.size());
+      configs.push_back(IntraOp(kCores[i], playouts));
+      pairs.push_back({intra_index[i], direct_index[i]});
+    }
+  } else if (grid) {
     for (int k = 0; k < kNumSizes; ++k) {
       for (int b = 0; b <= k; ++b) {
         grid_index[k][b] = static_cast<int>(configs.size());
@@ -143,24 +189,32 @@ int main(int argc, char** argv) {
   }
 
   try {
-    PolicyValueNetwork network("model/alpha-zero.pt");
+    PolicyValueNetwork network("model/alpha-zero.pt",
+                               cpu ? PolicyValueNetwork::Device::kCpu
+                                   : PolicyValueNetwork::Device::kCuda);
     const GamePosition position = Opening();
+    const auto use_torch_threads = [](const Config& config) {
+      if (config.torch_threads > 0) at::set_num_threads(config.torch_threads);
+    };
 
     // Warm-up so one-time initialization is not timed.
     for (const Config& config : configs) {
+      use_torch_threads(config);
       MCTS mcts(config.options);
       mcts.Search(position, network);
     }
 
     std::ofstream csv(csv_path);
     csv << "round,config,threads,batch,source,ms,mean_batch,collisions,"
-           "selection_ms,expansion_ms,evaluation_ms,inference_ms,backup_ms\n";
+           "selection_ms,expansion_ms,evaluation_ms,inference_ms,backup_ms,"
+           "torch_threads\n";
 
     std::vector<std::vector<double>> times(configs.size());
     std::vector<SearchTiming> totals(configs.size());
     for (int round = 0; round < rounds; ++round) {
       for (size_t c = 0; c < configs.size(); ++c) {
         const SearchOptions& options = configs[c].options;
+        use_torch_threads(configs[c]);
         MCTS mcts(options);
         SearchTiming timing;
         const Clock::time_point start = Clock::now();
@@ -178,13 +232,15 @@ int main(int argc, char** argv) {
                    std::max<std::int64_t>(timing.batches, 1)
             << "," << timing.collisions << "," << timing.selection_ms << ","
             << timing.expansion_ms << "," << timing.evaluation_ms << ","
-            << timing.inference_ms << "," << timing.backup_ms << "\n";
+            << timing.inference_ms << "," << timing.backup_ms << ","
+            << at::get_num_threads() << "\n";
       }
       std::cerr << "round " << round + 1 << "/" << rounds << "\r";
     }
     std::cerr << "\n";
 
-    std::cout << std::fixed << "LibTorch CUDA, " << playouts
+    std::cout << std::fixed << (cpu ? "LibTorch CPU, " : "LibTorch CUDA, ")
+              << playouts
               << " playouts, WU-PUCT, " << rounds << " interleaved rounds\n\n"
               << std::left << std::setw(20) << "config" << std::right
               << std::setw(10) << "mean ms" << std::setw(9) << "sd"
@@ -264,6 +320,27 @@ int main(int argc, char** argv) {
         std::cout << std::setw(17) << cell(sequential_index[b]);
       }
       std::cout << std::right << "\n";
+    }
+    if (cpu) {
+      // Speedup over one thread on one core, and efficiency = speedup / cores.
+      const double serial = Summarize(times[direct_index[0]]).mean;
+      std::cout << "\nsame cores, two ways: speedup over 1 core "
+                   "(efficiency = speedup / cores)\n"
+                << std::setw(6) << "cores" << std::setw(24)
+                << "MCTS threads (ours)" << std::setw(24)
+                << "LibTorch intra-op\n";
+      for (int i = 0; i < kNumCores; ++i) {
+        const auto cell = [&](int index) {
+          const double speedup = serial / Summarize(times[index]).mean;
+          std::ostringstream text;
+          text << std::fixed << std::setprecision(2) << speedup << "x ("
+               << speedup / kCores[i] << ")";
+          return text.str();
+        };
+        std::cout << std::setw(6) << kCores[i] << std::setw(24)
+                  << cell(direct_index[i]) << std::setw(24)
+                  << cell(intra_index[i]) << "\n";
+      }
     }
     std::cout << "\nraw runs: " << csv_path << "\n";
   } catch (const std::exception& error) {
