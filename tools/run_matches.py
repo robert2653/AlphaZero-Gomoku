@@ -92,12 +92,14 @@ PAIRED_CPU_THINK_MS = 300
 #               player 2 options, LibTorch threads for player 2).
 MCTS12 = {"parallel_mode": "wu_puct", "batch_source": "direct",
           "num_threads": 12}
+# One MCTS thread calling the model itself, the same call path as MCTS12.
+SERIAL_CPU = {"batch_source": "direct"}
 PAIRED_CPU = {
     # Our parallelism against the serial search, both on one core per call.
-    "cpu_mcts12_vs_serial": (MCTS12, 1, {}, 1),
+    "cpu_mcts12_vs_serial": (MCTS12, 1, SERIAL_CPU, 1),
     # Same cores, two ways: 12 MCTS workers on one core each, against one
     # MCTS thread whose evaluations LibTorch spreads over 8 cores.
-    "cpu_mcts12_vs_torch8": (MCTS12, 1, {}, 8),
+    "cpu_mcts12_vs_torch8": (MCTS12, 1, SERIAL_CPU, 8),
 }
 
 

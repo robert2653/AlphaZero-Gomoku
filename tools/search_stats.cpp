@@ -111,6 +111,8 @@ Config IntraOp(int cores, int playouts) {
   Config config{"torch " + std::to_string(cores) + " cores", {}, cores};
   config.options.num_playouts = playouts;
   config.options.parallel_mode = ParallelMode::kWuPuct;
+  // Same call path as Direct: the worker calls the model itself, no queue.
+  config.options.batch_source = BatchSource::kDirect;
   return config;
 }
 
