@@ -34,6 +34,7 @@
 
 #include "ai_player.h"
 #include "configuration.h"
+#include "intra_op_evaluator.h"
 #include "policy_value_network.h"
 
 namespace {
@@ -138,8 +139,14 @@ int main(int argc, char** argv) {
     auto network = std::make_shared<PolicyValueNetwork>(
         "model/alpha-zero.pt", cpu ? PolicyValueNetwork::Device::kCpu
                                    : PolicyValueNetwork::Device::kCuda);
-    AIPlayer a(network, options_a);
-    AIPlayer b(network, options_b);
+    // Each player evaluates through its own wrapper, which applies its
+    // LibTorch thread count on the thread that evaluates (pooled search
+    // threads ignore at::set_num_threads made on this thread). With 0 (GPU)
+    // the wrappers change nothing.
+    AIPlayer a(std::make_shared<IntraOpEvaluator>(*network, threads_a),
+               options_a);
+    AIPlayer b(std::make_shared<IntraOpEvaluator>(*network, threads_b),
+               options_b);
 
     // Distinct openings from a fixed seed.
     if (cpu) at::set_num_threads(1);

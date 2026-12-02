@@ -32,6 +32,7 @@
 
 #include <ATen/Parallel.h>
 
+#include "intra_op_evaluator.h"
 #include "mcts.h"
 #include "policy_value_network.h"
 
@@ -194,16 +195,21 @@ int main(int argc, char** argv) {
     PolicyValueNetwork network("model/alpha-zero.pt",
                                cpu ? PolicyValueNetwork::Device::kCpu
                                    : PolicyValueNetwork::Device::kCuda);
+    // Evaluations go through `evaluator`, which applies each configuration's
+    // LibTorch thread count on the thread that evaluates (see
+    // intra_op_evaluator.h: pooled search threads ignore a count set here).
+    IntraOpEvaluator evaluator(network, 0);
     const GamePosition position = Opening();
-    const auto use_torch_threads = [](const Config& config) {
+    const auto use_torch_threads = [&](const Config& config) {
       if (config.torch_threads > 0) at::set_num_threads(config.torch_threads);
+      evaluator.set_threads(config.torch_threads);
     };
 
     // Warm-up so one-time initialization is not timed.
     for (const Config& config : configs) {
       use_torch_threads(config);
       MCTS mcts(config.options);
-      mcts.Search(position, network);
+      mcts.Search(position, evaluator);
     }
 
     std::ofstream csv(csv_path);
@@ -220,7 +226,7 @@ int main(int argc, char** argv) {
         MCTS mcts(options);
         SearchTiming timing;
         const Clock::time_point start = Clock::now();
-        mcts.Search(position, network, &timing);
+        mcts.Search(position, evaluator, &timing);
         const double ms =
             std::chrono::duration<double, std::milli>(Clock::now() - start)
                 .count();
