@@ -41,7 +41,7 @@ echo "$0 $*" > "$OUT/command.txt"
 # --------------------------------------------------------------------------
 record_env() {
   {
-    echo "date: $(date '+%F %T %Z')"
+    echo "date: $(date '+%F %T %Z (UTC%z)')"
     echo "host: $(hostname)"
     echo "commit: $(git -C "$REPO" rev-parse HEAD) ($(git -C "$REPO" rev-parse --abbrev-ref HEAD))"
     local dirty

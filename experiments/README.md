@@ -38,12 +38,12 @@ ctest --test-dir build          # 6 項都要通過
 ### 先用 `--quick` 確認每個實驗都跑得起來
 
 ```bash
-experiments/run.sh gpu-grid --quick      # 約 1 分鐘
+experiments/run.sh gpu-grid --quick      # 約 30 秒（含重編）
 experiments/run.sh cpu-speed --quick     # 約 1 分鐘
 experiments/run.sh gpu-paired --quick    # 約 1 分鐘
-experiments/run.sh cpu-paired --quick    # 約 2 分鐘
+experiments/run.sh cpu-paired --quick    # 約 40 秒
 experiments/run.sh gpu-matches --quick   # 約 2 分鐘
-experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編譯，約 10 分鐘
+experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編譯，約 2～3 分鐘
 ```
 
 `--quick` 只跑幾輪或幾盤，數字不能拿來比，只用來確認程式能跑。
@@ -53,7 +53,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 ## 2. 量測規則（每個實驗都適用）
 
 1. **每次量之前從頭重編。** `run.sh` 預設會做 `--clean-first`。以前被舊的執行檔騙過一次。已經確定剛編好時，可以用 `SKIP_BUILD=1` 跳過。
-2. **量的時候機器上不要跑別的東西**（編譯、其他實驗、別人的程式）。`run.sh` 會把開始前後的 load average 和 GPU 使用率記在 `env.txt`，開始前 load average 大於 1 會警告。
+2. **量的時候機器上不要跑別的東西**（編譯、其他實驗、別人的程式）。`run.sh` 會把開始前後的 load average 和 GPU 使用率記在 `env.txt`，開始前 load average 大於 1 會警告。連續跑兩個實驗時，中間等 1～2 分鐘，讓 load average 降下來再開始。
 3. **交錯量**：每一輪把所有設定各跑一次，總共跑很多輪，不是同一個設定連跑完再換下一個。這樣 CPU 升頻、溫度、背景負載的變化會平均落在每個設定上。
 4. **每個數字都要寫清楚**：哪台機器、哪個 commit、GPU 推論還是 CPU 推論。`run.sh` 會自動寫進 `env.txt`。
 5. **換一台機器，毫秒數一定會不同。** 要檢查的是第 3 節每個實驗的「要確認的結論」還成不成立。
@@ -84,7 +84,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 | 3 | `gpu-matches` | 平行化會不會讓同樣 playout 數下的決策變差？ | GPU | 約 85 分鐘 |
 | 4 | `cpu-speed` | 同樣的核心數，給 MCTS thread 用，還是給 LibTorch 內部平行？ | CPU | 約 15 分鐘 |
 | 5 | `cpu-paired` | 實驗 4 比較快的那種，棋有沒有比較強？ | CPU | 約 2 小時 |
-| 6 | `pool` | thread pool／OpenMP 版本比原本的 thread 版快多少？跟 1 thread 湊批比呢？ | GPU | 約 10 分鐘（不含編譯） |
+| 6 | `pool` | thread pool／OpenMP 版本比原本的 thread 版快多少？跟 1 thread 湊批比呢？ | GPU | 約 10 分鐘（另加編譯約 2 分鐘） |
 
 ---
 
