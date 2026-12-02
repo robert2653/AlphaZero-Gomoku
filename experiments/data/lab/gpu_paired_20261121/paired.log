@@ -1,0 +1,4 @@
+serial_vs_serial: score 49.5% +- 0.6% over 300 openings (A won both 0, split 297, B won both 3)  (1198 s)
+wu16_vs_serial: score 54.7% +- 1.9% over 300 openings (A won both 32, split 264, B won both 4)  (1210 s)
+seq16_vs_serial: score 53.8% +- 1.7% over 300 openings (A won both 26, split 271, B won both 3)  (1202 s)
+wu16_vs_seq16: score 48.8% +- 1.4% over 300 openings (A won both 6, split 281, B won both 13)  (1240 s)
