@@ -3,6 +3,15 @@
 這份文件說明我們做過的 6 個實驗：每個實驗要回答什麼問題、怎麼量、怎麼重跑、原本量到什麼。
 所有實驗都用 `experiments/run.sh` 一行指令重跑，輸出放在 `experiments/out/<時間>-<實驗名>/`，不會蓋掉舊結果。
 
+### 兩個版本
+
+| 版本 | `workers` 模式是誰的程式 | 第 3 節的哪些結果 |
+|---|---|---|
+| 標籤 `lab-results-20261202` | 原本的 thread 版：每次搜尋建立新的 std::thread，用 condition variable 等待 | 標「原版」的結果（2026-11-16～12-03） |
+| `experiments` 分支（2026-12-03 起） | 馬奎爾的 thread pool：thread 重複使用、等待時一直檢查、由呼叫搜尋的 thread 自己湊批 | 標「pool 版」的結果 |
+
+`sequential`、`direct` 和所有工具在兩個版本都一樣。要重現原版的結果：`git switch --detach lab-results-20261202`，再照第 1 節編譯、執行。
+
 ---
 
 ## 1. 先準備
@@ -65,7 +74,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 | playout | MCTS 的一次模擬：從根往下選到葉子 → 神經網路評估 → 展開 → 把結果往回傳 |
 | K | 搜尋用的 thread 數 |
 | B | 一次送給神經網路的盤面數（batch size） |
-| `workers`（原本的做法） | K 個 thread 各自走樹，把葉子放進佇列，由佇列湊滿 B 個再一起推論 |
+| `workers` | K 個 thread 各自走樹，把葉子放進佇列，由佇列湊滿 B 個再一起推論（實作見上面「兩個版本」） |
 | `sequential` | 只有 1 個 thread：自己連續選 B 片葉子，一次推論，再依序展開、回傳 |
 | `direct` | K 個 thread 各自直接呼叫神經網路，不經過佇列（CPU 推論用） |
 | WU-PUCT | 避免多個 thread 選到同一片葉子的機制。所有實驗都用它，除非特別寫 |
@@ -99,7 +108,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 - 先每個設定暖身一次，再交錯跑 20 輪。
 - 輸出：`grid.csv`（每次搜尋一列，含各階段時間、平均 batch、碰撞數）、`summary.txt`（平均、標準差、95% CI、K × B 表）。
 
-**lab 結果**（2026-11-16，RTX 2060，平均 ms，括號是比 K=1、B=1 快幾倍）：
+**lab 結果，原版**（2026-11-16，RTX 2060，平均 ms，括號是比 K=1、B=1 快幾倍）：
 
 | K＼B | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
@@ -111,6 +120,23 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 | 1 thread 自己湊 B | 545.2 | 406.0 (1.34×) | 290.5 (1.88×) | 264.6 (2.06×) | 159.3 (3.42×) |
 
 原始數據：`data/lab/gpu_grid_20261116.csv`
+
+**lab 結果，pool 版**（2026-12-03，commit 020954a，RTX 2060，20 輪）：
+
+| K＼B | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| 1 | 512.4 (1.00×) | | | | |
+| 2 | 509.5 (1.01×) | 402.7 (1.27×) | | | |
+| 4 | 514.2 (1.00×) | 403.1 (1.27×) | 290.0 (1.77×) | | |
+| 8 | 540.2 (0.95×) | 410.6 (1.25×) | 292.7 (1.75×) | 262.1 (1.96×) | |
+| 16 | 535.5 (0.96×) | 414.3 (1.24×) | 295.8 (1.73×) | 262.5 (1.95×) | 158.7 (3.23×) |
+| 1 thread 自己湊 B | 512.4 | 405.3 (1.26×) | 290.7 (1.76×) | 263.8 (1.94×) | 159.0 (3.22×) |
+
+- K = B 時，`workers` 比 1 thread 自己湊快 0.2～0.7%（20 輪配對），原版是慢 5～7.5%。
+- K=1、B=1 從 545 變 512 ms：原版即使只有 1 個 worker，每次推論也要在 thread 之間交接一次。
+- 不湊批時（B=1），8、16 個 thread 比 1 個慢（540、535 vs 512 ms）：等待中的 thread 一直檢查，佔用 CPU。
+
+原始數據：`data/lab/gpu_grid_pool_20261203.csv`（環境 `gpu_grid_pool_20261203_env.txt`）
 
 **要確認的結論：**
 - 同一欄（B 固定）往下，K 變大，時間幾乎不變 → GPU 推論時，加速來自 B（湊批），不是 K。
@@ -193,7 +219,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 - 「torch N cores」：1 個 MCTS thread，LibTorch 用 N 核。呼叫路徑跟上面一樣（也是 `direct`），只差在核心給誰用。
 - N ∈ {1, 2, 4, 6, 8, 10, 12, 16, 20}，交錯 30 輪。
 
-**lab 結果**（2026-11-30，i7-12700，比 1 thread 1 核（5381.6 ms）快幾倍）：
+**lab 結果，原版**（2026-11-30，i7-12700，比 1 thread 1 核（5381.6 ms）快幾倍）：
 
 | 核心數 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 |
 |---|---|---|---|---|---|---|---|---|
@@ -204,6 +230,19 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 - 12 個 MCTS thread 時，每次搜尋約 72 次碰撞（400 playouts 裡）。
 
 原始數據：`data/lab/cpu_speed_20261130.csv`
+
+**lab 結果，pool 版**（2026-12-03，commit e90cea4，i7-12700，30 輪，1 thread 1 核 5383.0 ms）：
+
+| 核心數 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 |
+|---|---|---|---|---|---|---|---|---|
+| MCTS thread | 1.95× | 3.71× | 5.17× | 6.21× | 6.54× | **6.72×** | 6.64× | 6.42× |
+| LibTorch intra-op | 1.86× | 3.35× | 4.45× | **5.42×** | 2.81× | 3.04× | 3.56× | 3.90× |
+
+跟原版一樣：每種核心數都是 MCTS thread 比較快（30/30 輪）。
+
+**注意（pool 版才有的量測陷阱）：** LibTorch 每個 thread 只在第一次推論時讀一次 `at::set_num_threads`。pool 的 thread 一直重複使用，在主 thread 改核心數對它們無效，intra-op 會全部變成 1 核（1.00×）。工具已經改成在推論的 thread 上設定（`tools/intra_op_evaluator.h`，commit e90cea4）；更早的 commit 在 pool 版上量 intra-op 是錯的。
+
+原始數據：`data/lab/cpu_speed_pool_20261203.csv`（環境 `cpu_speed_pool_20261203_env.txt`）
 
 **要確認的結論：** 同樣核心數下，MCTS thread 比 LibTorch intra-op 快。
 
@@ -241,9 +280,9 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 
 | 名稱 | 分支 | 內容 |
 |---|---|---|
-| base | `experiments` | 原本的 thread 版（`workers`）＋我們的 `sequential`、`direct` |
+| base | 標籤 `lab-results-20261202` | 原本的 thread 版（`workers`）＋我們的 `sequential`、`direct` |
 | spin | `verify-spin` | base 合併馬奎爾的 `thread-spin`：等待時不睡覺，一直檢查旗標 |
-| pool | `verify-pool` | base 合併馬奎爾的 `thread-pool`：在 spin 之上，再加上 thread 重複使用、由呼叫搜尋的 thread 自己湊批 |
+| pool | `verify-pool` | base 合併馬奎爾的 `thread-pool`：在 spin 之上，再加上 thread 重複使用、由呼叫搜尋的 thread 自己湊批（= 現在的 `experiments`） |
 | openmp | `verify-openmp` | 馬奎爾的 `openmp`（7f95561）原樣，沒有 `sequential` |
 
 4 個分支都加了同一支計時程式 `tools/kb_bench.cpp`。
