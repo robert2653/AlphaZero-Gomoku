@@ -126,3 +126,10 @@ endif()
 add_executable(search_bench tools/search_bench.cpp)
 target_compile_options(search_bench PRIVATE -Wall -Wextra)
 target_link_libraries(search_bench PRIVATE gomoku_nn "${TORCH_LIBRARIES}")
+
+# Times the K x B settings used to compare branches (see experiments/README.md).
+# The same source builds on branches without BatchSource::kSequential when
+# HAS_SEQUENTIAL is left out.
+add_executable(kb_bench tools/kb_bench.cpp)
+target_link_libraries(kb_bench PRIVATE gomoku_nn "${TORCH_LIBRARIES}")
+target_compile_definitions(kb_bench PRIVATE HAS_SEQUENTIAL)

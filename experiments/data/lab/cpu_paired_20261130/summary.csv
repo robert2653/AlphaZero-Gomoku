@@ -1,0 +1,3 @@
+matchup,openings,score,ci95,a_won_both,split,b_won_both,think_ms
+cpu_mcts12_vs_serial,300,0.5467,0.0171,29,270,1,300
+cpu_mcts12_vs_torch8,300,0.4983,0.0087,3,293,4,300

@@ -3,3 +3,7 @@ logs/
 *.gom
 gomoku.cfg
 compile_commands.json
+
+# experiments/run.sh output and worktrees
+experiments/out/
+experiments/work/
