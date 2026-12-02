@@ -9,6 +9,8 @@
 #   cpu-speed    same cores two ways: MCTS threads vs LibTorch intra-op
 #   cpu-paired   paired-opening matches, CPU inference, 300 ms per move
 #   pool         four branches timed against each other (thread pool check)
+#   pool32       the same four branches at 16 and 32 threads, batch timeout
+#                1 ms (default) and 100 ms
 #   env          only record the machine and code
 # --quick runs a few rounds or games, to check that everything works; its
 # numbers are not meant to be compared.
@@ -25,8 +27,8 @@ QUICK=0
 export PATH=/snap/bin:/usr/local/cuda-13.0/bin:$PATH
 
 case $EXPERIMENT in
-  gpu-grid|gpu-paired|gpu-matches|cpu-speed|cpu-paired|pool|env) ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  gpu-grid|gpu-paired|gpu-matches|cpu-speed|cpu-paired|pool|pool32|env) ;;
+  *) sed -n '2,17p' "$0"; exit 2 ;;
 esac
 
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -135,7 +137,7 @@ case $EXPERIMENT in
     python3 "$REPO/tools/run_matches.py" --paired-cpu "$pairs" | tee "$OUT/summary.txt"
     ;;
 
-  pool)
+  pool|pool32)
     # Each build gets its own worktree under experiments/work/ (kept between
     # runs). The refs can be overridden, e.g. POOL_REF=origin/verify-pool.
     resolve() {
@@ -155,6 +157,7 @@ case $EXPERIMENT in
       [openmp]=${OPENMP_REF:-$(resolve verify-openmp)}
     )
     BUILDS=(base spin pool openmp)
+    KB_MODE=$([[ $EXPERIMENT == pool32 ]] && echo k32 || true)
     WORK=$REPO/experiments/work
     LIBTORCH=$REPO/build/_deps/libtorch-src
     for name in "${BUILDS[@]}"; do
@@ -183,7 +186,7 @@ case $EXPERIMENT in
     # Builds take turns in blocks, so slow drift hits all of them alike.
     for block in $(seq "$blocks"); do
       for name in "${BUILDS[@]}"; do
-        (cd "$WORK/$name" && ./build/kb_bench "$name" "$rounds" 800 "$csv")
+        (cd "$WORK/$name" && ./build/kb_bench "$name" "$rounds" 800 "$csv" $KB_MODE)
       done
       echo "block $block/$blocks done $(date +%T)"
     done

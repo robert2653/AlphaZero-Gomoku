@@ -46,12 +46,15 @@ def main():
         sys.exit(__doc__)
     times = defaultdict(list)
     collisions = defaultdict(list)
+    mean_batch = defaultdict(list)
     builds, configs = [], []
     with open(sys.argv[1], newline="") as f:
         for row in csv.DictReader(f):
             key = (row["build"], row["config"])
             times[key].append(float(row["ms"]))
             collisions[key].append(float(row["collisions"]))
+            mean_batch[key].append(float(row["batched_positions"]) /
+                                   max(float(row["batches"]), 1.0))
             if row["build"] not in builds:
                 builds.append(row["build"])
             if row["config"] not in configs:
@@ -92,6 +95,19 @@ def main():
             if line:
                 print(f"  {build:10} K={k:<3} {line}")
 
+    timed = [c for c in configs if c.endswith("ms") and " t" in c]
+    if timed:
+        print("\nlonger batch timeout minus default, and minus one thread "
+              "batching as many (same build)")
+        for build in builds:
+            for config in timed:
+                plain = config.rsplit(" t", 1)[0]
+                k = plain.split("/")[1]
+                for other in (plain, f"sequential 1/{k}"):
+                    line = paired((build, config), (build, other))
+                    if line:
+                        print(f"  {build:10} {config} - {other:16} {line}")
+
     print("\nbuild minus build, same setting (negative = first faster)")
     for i, first in enumerate(builds):
         for second in builds[i + 1:]:
@@ -100,12 +116,19 @@ def main():
                 if line:
                     print(f"  {first} - {second:10} {config:18} {line}")
 
+    print("\nmean positions per model call")
+    for config in configs:
+        cells = [f"{statistics.mean(mean_batch[(b, config)]):8.1f}"
+                 if (b, config) in mean_batch else "       -"
+                 for b in builds]
+        print(f"  {config:22}" + "".join(cells))
+
     print("\nmean collisions per search")
     for config in configs:
         cells = [f"{statistics.mean(collisions[(b, config)]):8.1f}"
                  if (b, config) in collisions else "       -"
                  for b in builds]
-        print(f"  {config:18}" + "".join(cells))
+        print(f"  {config:22}" + "".join(cells))
 
 
 if __name__ == "__main__":

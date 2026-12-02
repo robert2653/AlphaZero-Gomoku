@@ -1,6 +1,10 @@
 // Times MCTS::Search on one fixed position for a few K x B settings, so the
 // same program can be built against several branches and compared.
-// Usage: kb_bench <build-name> <rounds> <playouts> <csv>
+// Usage: kb_bench <build-name> <rounds> <playouts> <csv> [k32]
+//   default: the 12/2 settings (K threads batching K up to 16)
+//   k32:     16 and 32 threads batching as many, with the queue's default
+//            1 ms batch timeout and with 100 ms, so every build is timed
+//            with the same timeout
 // Build with -DHAS_SEQUENTIAL on branches that have BatchSource::kSequential.
 #include <chrono>
 #include <cstdlib>
@@ -28,6 +32,14 @@ Config Workers(int threads, int batch, int playouts) {
   c.options.batch_size = batch;
   c.options.num_playouts = playouts;
   c.options.parallel_mode = ParallelMode::kWuPuct;
+  return c;
+}
+
+// Same as Workers, but the queue waits up to `timeout_ms` for a full batch.
+Config WorkersTimeout(int threads, int batch, int playouts, int timeout_ms) {
+  Config c = Workers(threads, batch, playouts);
+  c.name += " t" + std::to_string(timeout_ms) + "ms";
+  c.options.batch_timeout_us = timeout_ms * 1000;
   return c;
 }
 
@@ -61,9 +73,18 @@ int main(int argc, char** argv) {
   const std::string build = argv[1];
   const int rounds = std::atoi(argv[2]);
   const int playouts = std::atoi(argv[3]);
+  const bool k32 = argc > 5 && std::string(argv[5]) == "k32";
   at::set_num_threads(1);
 
-  std::vector<Config> configs = {
+  std::vector<Config> configs = k32 ? std::vector<Config>{
+      Workers(16, 16, playouts),
+      Workers(32, 32, playouts),
+      WorkersTimeout(16, 16, playouts, 100),
+      WorkersTimeout(32, 32, playouts, 100),
+#ifdef HAS_SEQUENTIAL
+      Sequential(16, playouts), Sequential(32, playouts),
+#endif
+  } : std::vector<Config>{
       Workers(1, 1, playouts),  Workers(16, 1, playouts),
       Workers(4, 4, playouts),  Workers(8, 8, playouts),
       Workers(16, 16, playouts),
