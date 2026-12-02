@@ -1,0 +1,5 @@
+matchup,openings,score,ci95,a_won_both,split,b_won_both,think_ms
+serial_vs_serial,300,0.4983,0.0033,0,299,1,100
+wu16_vs_serial,300,0.5450,0.0175,29,269,2,100
+seq16_vs_serial,300,0.5333,0.0163,23,274,3,100
+wu16_vs_seq16,300,0.5000,0.0146,10,280,10,100

@@ -158,7 +158,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 - 計分：每個開局 A 得 1（兩盤都贏）、0.5（各贏一盤）、0（兩盤都輸），平均後用 t 分佈算 95% CI。
 - 設定：serial＝1 thread、B=1；wu16＝`workers` K=16、B=16；seq16＝`sequential` B=16。
 
-**lab 結果**（2026-11-21，RTX 2060）：
+**lab 結果，原版**（2026-11-21，RTX 2060）：
 
 | A vs B | A 的分數 | A 兩盤都贏 / 各一盤 / B 兩盤都贏 |
 |---|---|---|
@@ -168,6 +168,19 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 | wu16 vs seq16 | 48.8% ± 1.4% | 6 / 281 / 13 |
 
 原始數據：`data/lab/gpu_paired_20261121/`
+
+**lab 結果，pool 版**（2026-12-03，commit 34a0ea1，RTX 2060，同一批 300 個開局）：
+
+| A vs B | A 的分數 | A 兩盤都贏 / 各一盤 / B 兩盤都贏 |
+|---|---|---|
+| serial vs serial（對照組） | 49.8% ± 0.3% | 0 / 299 / 1 |
+| wu16 vs serial | **54.5% ± 1.7%** | 29 / 269 / 2 |
+| seq16 vs serial | **53.3% ± 1.6%** | 23 / 274 / 3 |
+| wu16 vs seq16 | 50.0% ± 1.5% | 10 / 280 / 10 |
+
+原始數據：`data/lab/gpu_paired_pool_20261203/`（`env.txt` 是機器和版本）
+
+兩個版本的每一列都在彼此的 CI 內，結論相同。pool 版 wu16 vs seq16 剛好 50%，原版是 48.8%：pool 讓 `workers` 在 K=B=16 時稍微快一點（見 3.1），但這個差距小到下棋看不出來。
 
 **要確認的結論：**
 - 對照組在 50% 附近 → 計分方法沒有偏差。
