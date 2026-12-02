@@ -1,0 +1,96 @@
+status = complete
+requested_games = 100
+completed_games = 100
+model_path = model/alpha-zero.pt
+time_unit = milliseconds
+timing_scope = completed_games
+win_rate = wins / games (draws included)
+
+[configuration]
+ai_player_1_num_playouts = 400
+ai_player_1_c_puct = 5
+ai_player_1_temperature = 1
+ai_player_1_num_sampling_moves = 8
+ai_player_1_search_limit = think_time
+ai_player_1_think_time_ms = 300
+ai_player_1_parallel_mode = wu_puct
+ai_player_1_virtual_loss = 1
+ai_player_1_num_threads = 16
+ai_player_1_batch_size = 16
+ai_player_1_batch_timeout_us = 1000
+ai_player_1_batch_source = workers
+ai_player_2_num_playouts = 400
+ai_player_2_c_puct = 5
+ai_player_2_temperature = 1
+ai_player_2_num_sampling_moves = 8
+ai_player_2_search_limit = think_time
+ai_player_2_think_time_ms = 300
+ai_player_2_parallel_mode = none
+ai_player_2_virtual_loss = 1
+ai_player_2_num_threads = 1
+ai_player_2_batch_size = 1
+ai_player_2_batch_timeout_us = 1000
+ai_player_2_batch_source = workers
+
+[overall]
+color,games,wins,win_rate_pct
+black,100,92,92.000000
+white,100,8,8.000000
+draws = 0
+
+[players]
+player_id,color,games,wins,losses,draws,win_rate_pct
+1,black,50,49,1,0,98.000000
+1,white,50,7,43,0,14.000000
+1,all,100,56,44,0,56.000000
+2,black,50,43,7,0,86.000000
+2,white,50,1,49,0,2.000000
+2,all,100,44,56,0,44.000000
+
+[timing]
+player_id,color,moves,metric,total_ms,mean_ms,max_ms
+1,black,537,think,162115.169408,301.890446,304.447361
+1,black,537,selection,192305.583802,358.110957,2612.424910
+1,black,537,expansion,6538.236883,12.175488,36.432409
+1,black,537,evaluation,2222328.380673,4138.414117,4820.108352
+1,black,537,inference,133564.829377,248.724077,301.495613
+1,black,537,backup,163559.944534,304.580902,2326.721440
+1,white,670,think,202358.944915,302.028276,305.375093
+1,white,670,selection,133702.642001,199.556182,2654.392274
+1,white,670,expansion,8784.788542,13.111625,17.763828
+1,white,670,evaluation,2974985.000425,4440.276120,4818.798505
+1,white,670,inference,178165.154855,265.918142,302.737368
+1,white,670,backup,110069.452632,164.282765,2329.102303
+1,all,1207,think,364474.114323,301.966955,305.375093
+1,all,1207,selection,326008.225803,270.097950,2654.392274
+1,all,1207,expansion,15323.025425,12.695133,36.432409
+1,all,1207,evaluation,5197313.381098,4305.976289,4820.108352
+1,all,1207,inference,311729.984232,258.268421,302.737368
+1,all,1207,backup,273629.397166,226.702069,2329.102303
+2,black,713,think,214255.356894,300.498397,300.937977
+2,black,713,selection,16926.298898,23.739550,272.338552
+2,black,713,expansion,2286.903467,3.207438,7.875901
+2,black,713,evaluation,191507.783939,268.594367,298.081988
+2,black,713,inference,187155.789566,262.490588,294.871636
+2,black,713,backup,1043.444173,1.463456,20.930457
+2,white,488,think,146640.848224,300.493541,300.975590
+2,white,488,selection,9266.667737,18.989073,263.729390
+2,white,488,expansion,1657.185496,3.395872,8.854338
+2,white,488,evaluation,134354.110091,275.315799,298.645640
+2,white,488,inference,131295.428563,269.048009,295.597721
+2,white,488,backup,413.164791,0.846649,19.850592
+2,all,1201,think,360896.205118,300.496424,300.975590
+2,all,1201,selection,26192.966635,21.809298,272.338552
+2,all,1201,expansion,3944.088963,3.284004,8.854338
+2,all,1201,evaluation,325861.894030,271.325474,298.645640
+2,all,1201,inference,318451.218129,265.155053,295.597721
+2,all,1201,backup,1456.608964,1.212830,20.930457
+
+[search]
+player_id,color,moves,total_playouts,mean_playouts,total_batches,mean_batches,total_batched_positions,mean_batched_positions,total_collisions,mean_collisions,mean_batch_size
+1,black,537,27924913,52001.700186,43367,80.757914,653408,1216.774674,90103,167.789572,15.066940
+1,white,670,19663292,29348.197015,57419,85.700000,875126,1306.158209,204373,305.034328,15.241053
+1,all,1207,47588205,39426.847556,100786,83.501243,1528534,1266.391052,294476,243.973488,15.166134
+2,black,713,44298867,62130.248247,279666,392.238429,279666,392.238429,0,0.000000,1.000000
+2,white,488,14743647,30212.391393,196319,402.293033,196319,402.293033,0,0.000000,1.000000
+2,all,1201,59042514,49161.127394,475985,396.323897,475985,396.323897,0,0.000000,1.000000
