@@ -11,6 +11,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,7 @@
 #include "policy_value_network.h"
 #include "replay_controller.h"
 #include "test_support.h"
+#include "thread_pool.h"
 
 namespace {
 
@@ -1338,32 +1340,138 @@ void ParallelSearchErrors() {
   CHECK(search.CountInFlight() == 0);
 }
 
+void ParallelSearchEvaluatesOnCallingThread() {
+  // Records which threads call the model.
+  class ThreadRecorder : public BatchRecorder {
+   public:
+    std::vector<std::thread::id> callers;
+
+    std::vector<Evaluation> EvaluateBatch(
+        const std::vector<GamePosition>& positions) override {
+      callers.push_back(std::this_thread::get_id());
+      return BatchRecorder::EvaluateBatch(positions);
+    }
+  };
+
+  ThreadRecorder evaluator;
+  MCTS search(ParallelOptions(ParallelMode::kWuPuct, 4, 2, 50));
+  search.Search(GamePosition(), evaluator);
+  search.Search(GamePosition(), evaluator);
+
+  CHECK(!evaluator.callers.empty());
+  for (const std::thread::id caller : evaluator.callers) {
+    CHECK(caller == std::this_thread::get_id());
+  }
+}
+
+void ThreadPoolReusesThreads() {
+  ThreadPool pool;
+  std::atomic<int> calls{0};
+
+  std::vector<std::thread::id> first(4);
+  bool caller_ran = false;
+  pool.Run(
+      4,
+      [&](int index) {
+        first[index] = std::this_thread::get_id();
+        ++calls;
+      },
+      [&] { caller_ran = true; });
+  CHECK(caller_ran && calls == 4);
+
+  for (size_t i = 0; i < first.size(); ++i) {
+    CHECK(first[i] != std::this_thread::get_id());
+    for (size_t j = 0; j < i; ++j) CHECK(first[i] != first[j]);
+  }
+
+  // A later, smaller run uses the same threads under the same indices.
+  std::vector<std::thread::id> second(2);
+  pool.Run(
+      2,
+      [&](int index) {
+        second[index] = std::this_thread::get_id();
+        ++calls;
+      },
+      [] {});
+  CHECK(calls == 6);
+  CHECK(second[0] == first[0] && second[1] == first[1]);
+
+  // The pooled threads are waited for even when the caller throws.
+  CheckThrows<std::runtime_error>([&] {
+    pool.Run(
+        3,
+        [&](int) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          ++calls;
+        },
+        [] { throw std::runtime_error("caller failed"); });
+  });
+  CHECK(calls == 9);
+}
+
+using ClientBody = std::function<void(InferenceQueue::Client&)>;
+
+// Runs `queue` on the calling thread while every body runs on a thread of its
+// own with its own client and then disconnects.
+void RunQueueTeam(InferenceQueue& queue,
+                  const std::vector<ClientBody>& bodies) {
+  std::vector<InferenceQueue::Client> clients;
+  for (size_t i = 0; i < bodies.size(); ++i) clients.push_back(queue.Connect());
+
+  std::mutex error_mutex;
+  std::exception_ptr error;
+
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < bodies.size(); ++i) {
+    threads.emplace_back([&, i] {
+      InferenceQueue::Client client = std::move(clients[i]);
+      try {
+        bodies[i](client);
+      } catch (...) {
+        std::lock_guard lock(error_mutex);
+        if (!error) error = std::current_exception();
+      }
+    });
+  }
+
+  queue.Run();
+  for (std::thread& thread : threads) thread.join();
+
+  if (error) std::rethrow_exception(error);
+}
+
+// Polls until `flag` reaches `target`.
+void WaitUntil(const std::atomic<int>& flag, int target) {
+  while (flag.load() != target) std::this_thread::yield();
+}
+
 void InferenceQueueBatching() {
+  using Clock = std::chrono::steady_clock;
   BatchRecorder evaluator;
 
   // Full batches and all-clients-waiting batches flush immediately.
   {
     InferenceQueue queue(evaluator, 2, std::chrono::seconds(1));
-    std::vector<InferenceQueue::Client> clients;
-    for (int i = 0; i < 3; ++i) clients.push_back(queue.Connect());
+    std::atomic<int> finished{0};
 
-    const auto start = std::chrono::steady_clock::now();
-    std::vector<std::thread> threads;
-    for (int i = 0; i < 2; ++i) {
-      threads.emplace_back([&, client = &clients[i]] {
-        CHECK(Near(client->Evaluate(GamePosition()).value, 0.1f));
-      });
-    }
-    for (std::thread& thread : threads) thread.join();
+    const ClientBody evaluate_once = [&](InferenceQueue::Client& client) {
+      const float value = client.Evaluate(GamePosition()).value;
+      ++finished;
+      CHECK(Near(value, 0.1f));
+    };
 
-    CHECK(std::chrono::steady_clock::now() - start <
-          std::chrono::milliseconds(500));
-    CHECK(evaluator.batches.size() == 1 && evaluator.batches[0].size() == 2);
+    // Evaluates alone after the first two clients have got their batch.
+    const ClientBody evaluate_last = [&](InferenceQueue::Client& client) {
+      WaitUntil(finished, 2);
+      client.Evaluate(GamePosition());
+    };
 
-    clients.pop_back();
-    clients.pop_back();
-    clients[0].Evaluate(GamePosition());
-    CHECK(evaluator.batches.size() == 2 && evaluator.batches[1].size() == 1);
+    const auto start = Clock::now();
+    RunQueueTeam(queue, {evaluate_once, evaluate_once, evaluate_last});
+
+    CHECK(Clock::now() - start < std::chrono::milliseconds(500));
+    CHECK(evaluator.batches.size() == 2);
+    CHECK(evaluator.batches[0].size() == 2 && evaluator.batches[1].size() == 1);
 
     const InferenceQueue::Stats stats = queue.stats();
     CHECK(stats.batches == 2 && stats.batched_positions == 3);
@@ -1373,13 +1481,23 @@ void InferenceQueueBatching() {
   // Partial batches flush once the batch timeout expires.
   evaluator.batches.clear();
   InferenceQueue queue(evaluator, 4, std::chrono::milliseconds(30));
-  InferenceQueue::Client waiting = queue.Connect();
-  InferenceQueue::Client idle = queue.Connect();
+  std::atomic<int> finished{0};
+  Clock::duration waited{};
 
-  const auto start = std::chrono::steady_clock::now();
-  waiting.Evaluate(GamePosition());
-  CHECK(std::chrono::steady_clock::now() - start >=
-        std::chrono::milliseconds(30));
+  const ClientBody waiting = [&](InferenceQueue::Client& client) {
+    const auto start = Clock::now();
+    client.Evaluate(GamePosition());
+    waited = Clock::now() - start;
+    finished = 1;
+  };
+
+  // Stays connected without submitting anything.
+  const ClientBody idle = [&](InferenceQueue::Client&) {
+    WaitUntil(finished, 1);
+  };
+
+  RunQueueTeam(queue, {waiting, idle});
+  CHECK(waited >= std::chrono::milliseconds(30));
   CHECK(evaluator.batches.size() == 1 && evaluator.batches[0].size() == 1);
 }
 
@@ -1388,11 +1506,14 @@ void InferenceQueueErrors() {
   evaluator.fail = true;
 
   InferenceQueue queue(evaluator, 1, std::chrono::milliseconds(1));
-  InferenceQueue::Client client = queue.Connect();
-  CheckThrows<std::runtime_error>([&] { client.Evaluate(GamePosition()); });
+  RunQueueTeam(queue, {[&](InferenceQueue::Client& client) {
+                 CheckThrows<std::runtime_error>(
+                     [&] { client.Evaluate(GamePosition()); });
 
-  evaluator.fail = false;
-  CheckThrows<std::runtime_error>([&] { client.Evaluate(GamePosition()); });
+                 evaluator.fail = false;
+                 CheckThrows<std::runtime_error>(
+                     [&] { client.Evaluate(GamePosition()); });
+               }});
   CHECK(evaluator.batches.empty());
 }
 
@@ -1717,6 +1838,9 @@ int main() {
       {"direct evaluation search", DirectEvaluationSearch},
       {"think-time search limit", ThinkTimeLimit},
       {"parallel search errors", ParallelSearchErrors},
+      {"parallel search evaluates on calling thread",
+       ParallelSearchEvaluatesOnCallingThread},
+      {"thread pool reuses threads", ThreadPoolReusesThreads},
       {"inference queue batching", InferenceQueueBatching},
       {"inference queue errors", InferenceQueueErrors},
       {"move sampling distribution", MoveSamplingDistribution},

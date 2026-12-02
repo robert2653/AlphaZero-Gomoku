@@ -60,6 +60,7 @@ add_library(gomoku_core STATIC
   src/mcts.cpp
   src/replay_controller.cpp
   src/simulation.cpp
+  src/thread_pool.cpp
 )
 target_include_directories(gomoku_core PUBLIC include)
 target_compile_options(gomoku_core PRIVATE -Wall -Wextra)
