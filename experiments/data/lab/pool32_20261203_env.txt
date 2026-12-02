@@ -1,0 +1,24 @@
+date: 2026-12-03 00:06:33 PST (UTC+0800)
+host: salmon2653-System-Product-Name
+commit: 18048c061ca4fd36fd15ff206d148720b33f66fd (experiments)
+uncommitted changes: none
+cpu: 12th Gen Intel(R) Core(TM) i7-12700
+logical cpus: 20
+Thread(s) per core:                      2
+Core(s) per socket:                      12
+Socket(s):                               1
+memory: 31 GB
+gpu: NVIDIA GeForce RTX 2060, 595.99.02, 6144 MiB
+cuda: Build cuda_13.0.r13.0/compiler.36424714_0
+libtorch: 2.11.0+cu130
+compiler: c++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+cmake: cmake version 3.31.12
+os: Ubuntu 22.04.5 LTS
+model md5: 6476a8e7f266b79e665ac3114d0e256b
+load average before: 5.47 1.84 0.86
+gpu utilization before: 0 %
+base: HEAD = 18048c061ca4fd36fd15ff206d148720b33f66fd
+spin: verify-spin = 9f212fbadf83fcd80279f65a1bd6a2e87b7a9716
+pool: verify-pool = c45cbe5a820d1e20ea33f6e8ab0fd589ad377098
+openmp: verify-openmp = 5aaa019ed286a10d0afc3f94ed6920974dc22345
+load average after: 17.20 7.86 3.22
