@@ -132,3 +132,9 @@ if (BUILD_TESTING)
     "${PROJECT_SOURCE_DIR}/model/alpha-zero.pt" --simulation)
   set_tests_properties(model_cuda PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+# Times the K x B settings used to compare branches (see experiments/README.md
+# on the experiments branch). This branch has no BatchSource::kSequential, so
+# HAS_SEQUENTIAL is left out.
+add_executable(kb_bench tools/kb_bench.cpp)
+target_link_libraries(kb_bench PRIVATE gomoku_nn "${TORCH_LIBRARIES}")
