@@ -1,17 +1,19 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <exception>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "game_position.h"
 #include "policy_value_network.h"
 
 // Collects evaluation requests from worker threads into batched evaluator calls.
+// Waiting threads poll instead of sleeping on condition variables.
 class InferenceQueue {
  public:
   class Client;
@@ -40,20 +42,25 @@ class InferenceQueue {
   Evaluation Evaluate(const GamePosition& position);
   void Disconnect();
   void Run();
+  bool WaitForBatch(std::vector<Request*>& batch);
+  void EvaluateBatch(const std::vector<Request*>& batch);
   bool IsBatchReady() const;
 
   PolicyValueEvaluator& evaluator_;
   const size_t batch_size_;
   const std::chrono::microseconds timeout_;
 
+  // Guards the fields below.
   mutable std::mutex mutex_;
-  std::condition_variable evaluator_cv_;
-  std::condition_variable client_cv_;
   std::deque<Request*> pending_;
   int clients_ = 0;
   bool closing_ = false;
   std::exception_ptr error_;
   Stats stats_;
+
+  // Counts queued requests, disconnects, and shutdown. Updated under `mutex_`
+  // and polled by the evaluator thread to notice changes without locking.
+  std::atomic<std::int64_t> events_{0};
 
   std::thread evaluator_thread_;
 };

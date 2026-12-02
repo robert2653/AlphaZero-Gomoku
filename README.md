@@ -154,7 +154,9 @@ Coordinates are used directly, with action index `row * 15 + col`; there is no f
 
 ### Parallel Search
 
-Each search runs `num_threads` worker threads over one shared tree (tree parallelization). Every node has its own spinlock guarding its children and their statistics, and a worker never holds two locks at once. Workers that reach an unexpanded leaf put its position into an inference queue and block. A separate batch evaluator thread sends queued positions to the model as one `[B, 3, 15, 15]` batch when `batch_size` positions are waiting, when every active worker is waiting, or when the oldest request has waited `batch_timeout_us`. Threads are started for each search and joined before the move is chosen; one worker is used when `num_threads = 1`.
+> **`thread-spin` branch.** This is a control variant of the `thread` branch for performance comparisons. The only change is how threads wait at the inference queue: workers and the batch evaluator poll (spin briefly, then `sched_yield()`) instead of sleeping on condition variables, as the OpenMP implementation on the `openmp` branch does. Threads, locks, and the search itself are unchanged. Polling removes wake-up latency but keeps one core busy per waiting thread.
+
+Each search runs `num_threads` worker threads over one shared tree (tree parallelization). Every node has its own spinlock guarding its children and their statistics, and a worker never holds two locks at once. Workers that reach an unexpanded leaf put its position into an inference queue and wait. A separate batch evaluator thread sends queued positions to the model as one `[B, 3, 15, 15]` batch when `batch_size` positions are waiting, when every active worker is waiting, or when the oldest request has waited `batch_timeout_us`. Threads are started for each search and joined before the move is chosen; one worker is used when `num_threads = 1`.
 
 `parallel_mode` chooses how workers avoid following each other down the same path while results are pending. Each worker pre-updates every node it passes and reverts the pre-update during backup:
 

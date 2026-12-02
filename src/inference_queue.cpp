@@ -2,13 +2,16 @@
 
 #include <algorithm>
 #include <cassert>
-#include <vector>
+
+#include "spin_wait.h"
 
 struct InferenceQueue::Request {
   GamePosition position;
   Evaluation result;
   std::chrono::steady_clock::time_point enqueued;
-  bool done = false;
+
+  // Set under the queue mutex and polled by the waiting client.
+  std::atomic<bool> done{false};
 };
 
 // ---------------------------------------------------------------------------
@@ -27,9 +30,9 @@ InferenceQueue::~InferenceQueue() {
     std::lock_guard lock(mutex_);
     assert(clients_ == 0 && pending_.empty());
     closing_ = true;
+    ++events_;
   }
 
-  evaluator_cv_.notify_one();
   evaluator_thread_.join();
 }
 
@@ -45,23 +48,30 @@ InferenceQueue::Stats InferenceQueue::stats() const {
 }
 
 Evaluation InferenceQueue::Evaluate(const GamePosition& position) {
-  std::unique_lock lock(mutex_);
-  if (error_) std::rethrow_exception(error_);
-
   Request request{position, {}, std::chrono::steady_clock::now()};
-  pending_.push_back(&request);
-  evaluator_cv_.notify_one();
+  {
+    std::lock_guard lock(mutex_);
+    if (error_) std::rethrow_exception(error_);
 
-  client_cv_.wait(lock, [&] { return request.done; });
+    pending_.push_back(&request);
+    ++events_;
+  }
+
+  // Poll until the evaluator thread has published this request's result.
+  SpinWait wait;
+  while (!request.done.load()) wait.Pause();
+
+  // The evaluator sets `done` while holding the mutex, so taking the mutex
+  // here waits until it has stopped touching the request.
+  std::lock_guard lock(mutex_);
   if (error_) std::rethrow_exception(error_);
-
   return request.result;
 }
 
 void InferenceQueue::Disconnect() {
   std::lock_guard lock(mutex_);
   --clients_;
-  evaluator_cv_.notify_one();
+  ++events_;
 }
 
 // ---------------------------------------------------------------------------
@@ -74,61 +84,82 @@ bool InferenceQueue::IsBatchReady() const {
 }
 
 void InferenceQueue::Run() {
-  std::unique_lock lock(mutex_);
+  std::vector<Request*> batch;
+  while (WaitForBatch(batch)) EvaluateBatch(batch);
+}
+
+// Fills `batch` with up to `batch_size_` requests once a batch is ready or the
+// oldest request has timed out. Returns false when the queue is shutting down.
+bool InferenceQueue::WaitForBatch(std::vector<Request*>& batch) {
+  using Clock = std::chrono::steady_clock;
+  batch.clear();
+
+  SpinWait wait;
+  std::int64_t seen_events = -1;
+  Clock::time_point deadline = Clock::time_point::max();
 
   while (true) {
-    // Wait for pending requests or queue shutdown.
-    evaluator_cv_.wait(lock, [&] { return !pending_.empty() || closing_; });
-    if (pending_.empty()) return;
+    // Take the mutex only when the queue changed or the timeout expired.
+    const std::int64_t events = events_.load();
+    if (events != seen_events || Clock::now() >= deadline) {
+      seen_events = events;
 
-    evaluator_cv_.wait_until(lock, pending_.front()->enqueued + timeout_,
-                             [&] { return IsBatchReady(); });
-
-    // Pop up to `batch_size_` requests for evaluation.
-    const size_t count = std::min(batch_size_, pending_.size());
-    std::vector<Request*> batch(pending_.begin(), pending_.begin() + count);
-    pending_.erase(pending_.begin(), pending_.begin() + count);
-
-    std::vector<GamePosition> positions;
-    positions.reserve(batch.size());
-    for (const Request* request : batch) {
-      positions.push_back(request->position);
+      std::lock_guard lock(mutex_);
+      if (pending_.empty()) {
+        if (closing_) return false;
+        deadline = Clock::time_point::max();
+      } else {
+        deadline = pending_.front()->enqueued + timeout_;
+        if (IsBatchReady() || Clock::now() >= deadline) {
+          const size_t count = std::min(batch_size_, pending_.size());
+          batch.assign(pending_.begin(), pending_.begin() + count);
+          pending_.erase(pending_.begin(), pending_.begin() + count);
+          return true;
+        }
+      }
     }
 
-    // Run model inference without holding the queue lock.
-    lock.unlock();
+    wait.Pause();
+  }
+}
 
-    std::vector<Evaluation> results;
-    std::exception_ptr error;
-    const auto start = std::chrono::steady_clock::now();
-    try {
-      results = evaluator_.EvaluateBatch(positions);
-      assert(results.size() == positions.size());
-    } catch (...) {
-      error = std::current_exception();
-    }
-    const auto elapsed = std::chrono::steady_clock::now() - start;
+// Runs one model call for `batch` and publishes the results to its clients.
+void InferenceQueue::EvaluateBatch(const std::vector<Request*>& batch) {
+  // Run model inference without holding the queue mutex. The requests stay
+  // valid and unchanged because their clients are blocked until `done` is set.
+  std::vector<GamePosition> positions;
+  positions.reserve(batch.size());
+  for (const Request* request : batch) {
+    positions.push_back(request->position);
+  }
 
-    lock.lock();
+  std::vector<Evaluation> results;
+  std::exception_ptr error;
+  const auto start = std::chrono::steady_clock::now();
+  try {
+    results = evaluator_.EvaluateBatch(positions);
+    assert(results.size() == positions.size());
+  } catch (...) {
+    error = std::current_exception();
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - start;
 
-    // Update statistics and wake waiting clients.
-    stats_.inference_ms +=
-        std::chrono::duration<double, std::milli>(elapsed).count();
-    ++stats_.batches;
-    stats_.batched_positions += static_cast<std::int64_t>(positions.size());
+  // Update statistics and release waiting clients.
+  std::lock_guard lock(mutex_);
+  stats_.inference_ms +=
+      std::chrono::duration<double, std::milli>(elapsed).count();
+  ++stats_.batches;
+  stats_.batched_positions += static_cast<std::int64_t>(positions.size());
 
-    if (error && !error_) error_ = error;
+  if (error && !error_) error_ = error;
 
-    for (size_t i = 0; i < batch.size(); ++i) {
-      if (!error) batch[i]->result = results[i];
-      batch[i]->done = true;
-    }
+  for (size_t i = 0; i < batch.size(); ++i) {
+    if (!error) batch[i]->result = results[i];
+    batch[i]->done.store(true);
+  }
 
-    if (error_) {
-      for (Request* request : pending_) request->done = true;
-      pending_.clear();
-    }
-
-    client_cv_.notify_all();
+  if (error_) {
+    for (Request* request : pending_) request->done.store(true);
+    pending_.clear();
   }
 }
