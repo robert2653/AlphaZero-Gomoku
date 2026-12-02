@@ -151,7 +151,7 @@ case $EXPERIMENT in
       exit 1
     }
     declare -A REF=(
-      [base]=${BASE_REF:-HEAD}
+      [base]=${BASE_REF:-$(resolve lab-results-20261202)}
       [spin]=${SPIN_REF:-$(resolve verify-spin)}
       [pool]=${POOL_REF:-$(resolve verify-pool)}
       [openmp]=${OPENMP_REF:-$(resolve verify-openmp)}
