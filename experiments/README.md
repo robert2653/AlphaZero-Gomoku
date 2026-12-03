@@ -53,6 +53,8 @@ experiments/run.sh gpu-paired --quick    # 約 1 分鐘
 experiments/run.sh cpu-paired --quick    # 約 40 秒
 experiments/run.sh gpu-matches --quick   # 約 2 分鐘
 experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編譯，約 2～3 分鐘
+experiments/run.sh balance --quick       # 約 1 分鐘
+experiments/run.sh gpu-paired-fixed --quick   # 約 30 秒
 ```
 
 `--quick` 只跑幾輪或幾盤，數字不能拿來比，只用來確認程式能跑。
@@ -95,6 +97,8 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 | 5 | `cpu-paired` | 實驗 4 比較快的那種，棋有沒有比較強？ | CPU | 約 2 小時 |
 | 6 | `pool` | thread pool／OpenMP 版本比原本的 thread 版快多少？跟 1 thread 湊批比呢？ | GPU | 約 10 分鐘（另加編譯約 2 分鐘） |
 | 7 | `pool32` | 32 個 thread 時，4 個版本在相同的等待時間設定下各是多少？ | GPU | 約 3 分鐘（另加編譯約 1 分鐘） |
+| 8 | `balance` | thread 之間的工作分得平不平均？ | CPU＋GPU | 約 2 分鐘（另加編譯） |
+| 9 | `gpu-paired-fixed` | 固定 playout 數時，有沒有避讓機制差多少？（用 3.2 的方法重做 3.3） | GPU | 300 個開局約 2.3 小時 |
 
 ---
 
@@ -193,7 +197,7 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 
 **指令：** `experiments/run.sh gpu-matches`
 
-這是 3.2 之前的版本，100 盤、只輪流執黑，所以 CI 很寬（約 ±10%）。保留它，是因為「固定 playout 數」的那 4 組只在這裡有。
+這是 3.2 之前的版本，100 盤、只輪流執黑，所以 CI 很寬（約 ±10%）。「固定 playout 數」的 none16、vl16、wu16 已經用 3.2 的方法重做（3.9），簡報用 3.9 的數字；seq16 的固定 playout 數只在這裡有。
 
 **怎麼量**（`tools/run_matches.py`，呼叫 `gomoku --simulation`）：
 - 每組 100 盤，黑白輪流；前 8 手依 visit 數抽樣，增加變化。
@@ -355,6 +359,66 @@ experiments/run.sh pool --quick          # 第一次要建 4 個 worktree 並編
 - base 和 spin 在 32 thread、等 1 ms 時，每次推論只有約 16 個盤面，比等 100 ms 慢約 27～30%。
 - pool 和 openmp 在等 1 ms 時就湊得滿 32 個，改成 100 ms 沒有差別。
 - spin 和 pool 的等待方式一樣（都是一直檢查），差在 pool 重複使用 thread。所以「湊不滿」跟 thread 是不是每次搜尋重新建立有關，跟等待方式無關。
+
+### 3.8 `balance`：thread 之間的工作分得平不平均（load balancing）
+
+**指令：** `experiments/run.sh balance`
+
+**問題：** 多個 thread 共用一個 playout 計數器（做完一次就搶下一次）。每個 thread 實際做了幾次？有沒有 thread 早早做完在閒著？
+
+**怎麼量**（`tools/search_stats.cpp` 的 `balance-cpu`、`balance-gpu` 模式）：
+- `MCTS::Search` 多一個可選的輸出參數，回傳每個 thread 自己的 `SearchTiming`（playout 數、選路／展開／推論／回傳時間）。只是把原本就在記的每個 thread 的數字留下來，不改搜尋行為。
+- CPU：`direct`，8 個和 12 個 thread，每次推論 1 核，400 playouts。GPU：serial（1/1）和 `workers` 16 thread 湊 16，800 playouts。同一個盤面，交錯 20 輪。
+- 每次搜尋的每個 thread 寫一列到 `*_workers.csv`；`experiments/balance_summary.py` 算 playout 數的範圍、「最多 ÷ 平均」、每個 thread 忙碌的比例（選路＋展開＋推論＋回傳 ÷ 整次搜尋的時間）。
+
+**lab 結果，pool 版**（2026-12-03，commit b688bd1，i7-12700＋RTX 2060，20 次搜尋）：
+
+| 設定 | 整次搜尋 | 每個 thread 的 playout 數 | 最多 ÷ 平均（平均／最差） | 最閒的 thread 忙碌比例 |
+|---|---:|---|---|---:|
+| CPU 8 thread | 874.1 ms | 49～51 | 1.005 ／ 1.020 | 98.3% |
+| CPU 12 thread | 804.2 ms | **17～42** | 1.244 ／ 1.260 | 96.5% |
+| GPU 16 thread 湊 16 | 158.3 ms | 每個都是 50 | 1.000 ／ 1.000 | — |
+
+- CPU 12 thread：每次搜尋都分成兩群。8 個 thread 每次推論平均 19.3 ms、各做約 41 次；4 個 thread 每次推論平均 44.4 ms、各做約 18 次。最可能是那 4 個 thread 跑在 4 個小核上（沒有綁核心驗證）。8 thread 時沒有這種分群（每次推論 16.6～17.8 ms，49～51 次）。
+- 共用計數器讓慢的 thread 少做，所以沒有 thread 在閒著：每個 thread 忙碌的時間都佔整次搜尋的 96.5% 以上。如果改成每個 thread 固定 400 ÷ 12 ≈ 33 次，整次搜尋要等慢的做完，約 33 × 44.4 ≈ 1480 ms（估算，沒有實際量），現在是 804 ms。
+- GPU 16 thread 湊 16：每一批都要每個 thread 交一個盤面，所以每個 thread 剛好 50 次。每個 thread 在樹上的時間只有 0.6 ms，其餘約 157.6 ms 都在等推論結果；瓶頸是 GPU。
+- 同一次也量了 serial（GPU，1/1）：507.8 ms，其中推論 504.5 ms（99.3%）、選路 1.3、展開 1.2、回傳 0.1 ms。
+
+原始數據：`data/lab/balance_20261203/`（`cpu.csv`、`gpu.csv` 每次搜尋一列；`cpu_workers.csv`、`gpu_workers.csv` 每個 thread 一列；`summary.txt`；`env.txt`）。開始前 load average 1.37（前一個 `--quick` 測試剛結束），量測前重新編譯過。
+
+**要確認的結論：**
+- CPU 8 thread（都在大核）時各 thread 的 playout 數幾乎一樣。
+- CPU 12 thread 時 playout 數差很多，但每個 thread 忙碌比例都在 95% 以上。
+- GPU `workers` K = B 時每個 thread 的 playout 數完全一樣。
+
+### 3.9 `gpu-paired-fixed`：避讓機制，同開局交換顏色、固定 800 playouts
+
+**指令：** `PAIRS=300 experiments/run.sh gpu-paired-fixed`（預設 150 個開局）
+
+**為什麼要重做：** 3.3 的「固定 800 playouts」那 4 組是 100 盤黑白輪流，CI 約 ±10%，跟 3.2 說的問題一樣。這裡改用 3.2 的方法（同一批開局，每個開局雙方各執黑一次），只是每步改成固定 800 playouts，所以只比決策品質，不比速度。
+
+**怎麼量**（`tools/run_matches.py --paired-fixed`，呼叫 `pair_match`）：
+- 開局、計分、CI 都跟 3.2 一樣（seed 2026，前 300 個開局，用 t 分佈算 95% CI）。
+- A＝`workers` 16 thread 湊 16，三種避讓：none16（不避讓）、vl16（virtual loss）、wu16（WU-PUCT）。B＝serial（1 thread、B=1）。雙方每步都是 800 playouts。
+
+**lab 結果，pool 版**（2026-12-03，commit b688bd1，RTX 2060，300 個開局，每組約 45 分鐘，共 2.3 小時）：
+
+| A vs serial | A 的分數 | A 兩盤都贏 / 各一盤 / serial 兩盤都贏 |
+|---|---|---|
+| none16（不避讓） | **41.3% ± 2.1%** | 0 / 248 / 52 |
+| vl16（virtual loss） | 49.0% ± 1.4% | 6 / 282 / 12 |
+| wu16（WU-PUCT） | **46.8% ± 1.6%** | 3 / 275 / 22 |
+
+- 不避讓時明顯比 serial 差（CI 不含 50%）。
+- 有避讓時差距縮小：virtual loss 跟 serial 分不出差別；WU-PUCT 還是比 serial 稍差（CI 上限 48.4%，不含 50%）。推測原因（沒有另外驗證）：同樣的 playout 數下，16 個盤面一起送去推論，選後面那些葉子時看不到前面還沒回來的結果，所以會比一個一個做稍微差一點。
+- 3.3 的舊結果（原版，100 盤）是 none16 24%、vl16 47%、wu16 47%，CI ±8～10%，分不出 vl16 和 wu16 的差別，none16 的落差也被放大了。
+- 固定思考時間時（3.2），wu16 一樣時間內做的 playout 多約 3 倍，所以反過來贏 serial（54.5%）。
+
+原始數據：`data/lab/gpu_paired_fixed_20261203/`（每組一個 CSV、`.cfg`、`summary.csv`、`paired.log`、`env.txt`）。
+
+**要確認的結論：**
+- none16 顯著輸 serial。
+- vl16、wu16 比 none16 好很多，跟 serial 的差距在幾個百分點以內。
 
 ---
 

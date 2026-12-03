@@ -1,0 +1,4 @@
+matchup,openings,score,ci95,a_won_both,split,b_won_both,think_ms
+none16_vs_serial,300,0.4133,0.0215,0,248,52,800 playouts
+vl16_vs_serial,300,0.4900,0.0138,6,282,12,800 playouts
+wu16_vs_serial,300,0.4683,0.0160,3,275,22,800 playouts

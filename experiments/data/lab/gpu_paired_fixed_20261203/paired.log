@@ -1,0 +1,3 @@
+none16_vs_serial: score 41.3% +- 2.1% over 300 openings (A won both 0, split 248, B won both 52)  (2885 s)
+vl16_vs_serial: score 49.0% +- 1.4% over 300 openings (A won both 6, split 282, B won both 12)  (2691 s)
+wu16_vs_serial: score 46.8% +- 1.6% over 300 openings (A won both 3, split 275, B won both 22)  (2579 s)
