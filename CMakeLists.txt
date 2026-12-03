@@ -134,3 +134,7 @@ target_link_libraries(search_bench PRIVATE gomoku_nn "${TORCH_LIBRARIES}")
 add_executable(kb_bench tools/kb_bench.cpp)
 target_link_libraries(kb_bench PRIVATE gomoku_nn "${TORCH_LIBRARIES}")
 target_compile_definitions(kb_bench PRIVATE HAS_SEQUENTIAL)
+
+# Times one network call per batch size, with no search around it.
+add_executable(batch_bench tools/batch_bench.cpp)
+target_link_libraries(batch_bench PRIVATE gomoku_nn "${TORCH_LIBRARIES}")

@@ -1,0 +1,1 @@
+./build/batch_bench model/alpha-zero.pt cuda 20 50 experiments/data/lab/batch_20261204/gpu.csv
