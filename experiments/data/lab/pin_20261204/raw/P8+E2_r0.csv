@@ -1,0 +1,2 @@
+round,device,torch_threads,batch,calls,ms_per_call,ms_per_position
+0,cpu,10,1,200,4.35665,4.35665

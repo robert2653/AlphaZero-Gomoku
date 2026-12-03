@@ -3,12 +3,16 @@
 // search pays per batch: encoding, copy to the device, forward pass, copy
 // back. Rounds visit the batch sizes in a different random order each time.
 // Usage: batch_bench <model.pt> <cuda|cpu> <rounds> <calls> <csv>
+//                    [cpu_threads] [batches]
+//   cpu_threads: LibTorch intra-op threads for cpu (default 1)
+//   batches:     comma-separated batch sizes (default 1..32,48,64)
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -48,13 +52,21 @@ int main(int argc, char** argv) {
   const int calls = std::atoi(argv[4]);
   const auto device = device_name == "cpu" ? PolicyValueNetwork::Device::kCpu
                                            : PolicyValueNetwork::Device::kCuda;
-  if (device_name == "cpu") at::set_num_threads(1);
+  const int cpu_threads = argc > 6 ? std::atoi(argv[6]) : 1;
+  if (device_name == "cpu") at::set_num_threads(cpu_threads);
   PolicyValueNetwork network(argv[1], device);
 
   std::vector<int> sizes;
-  for (int b = 1; b <= 32; ++b) sizes.push_back(b);
-  sizes.push_back(48);
-  sizes.push_back(64);
+  if (argc > 7) {
+    std::stringstream list(argv[7]);
+    for (std::string item; std::getline(list, item, ',');) {
+      sizes.push_back(std::atoi(item.c_str()));
+    }
+  } else {
+    for (int b = 1; b <= 32; ++b) sizes.push_back(b);
+    sizes.push_back(48);
+    sizes.push_back(64);
+  }
   const std::vector<GamePosition> all = Positions(64);
 
   // Warm up every shape once before timing.
