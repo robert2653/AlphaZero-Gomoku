@@ -139,9 +139,14 @@ class MCTS {
   ~MCTS();
 
   // Runs playouts from `position` and returns visit statistics for legal moves.
-  std::vector<MoveVisits> Search(const GamePosition& position,
-                                 PolicyValueEvaluator& evaluator,
-                                 SearchTiming* timing = nullptr);
+  // If `worker_timings` is given, it receives each search thread's own phase
+  // times and playout count (one entry per worker; one entry for sequential),
+  // to check how evenly the work was split. Collecting them does not change
+  // the search.
+  std::vector<MoveVisits> Search(
+      const GamePosition& position, PolicyValueEvaluator& evaluator,
+      SearchTiming* timing = nullptr,
+      std::vector<SearchTiming>* worker_timings = nullptr);
 
   // Advances the root to the child matching `action`, preserving its subtree.
   void ObserveMove(Action action);

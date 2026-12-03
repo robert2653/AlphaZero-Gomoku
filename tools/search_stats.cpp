@@ -6,7 +6,8 @@
 // then paired comparisons: within each round, time(a) / time(b), and how many
 // rounds `b` was faster. Every run is also written to a CSV file.
 //
-// Usage: search_stats [rounds] [playouts] [csv] [compare|grid|cpu]
+// Usage: search_stats [rounds] [playouts] [csv]
+//                     [compare|grid|cpu|balance-cpu|balance-gpu]
 //   compare: the workers vs one-thread batching comparisons (default)
 //   grid:    every K (threads) x B (batch size) in {1, 2, 4, 8, 16} with
 //            B <= K, plus one thread filling each B, printed as a table
@@ -15,7 +16,12 @@
 //            (BatchSource::kDirect, LibTorch limited to one thread), against
 //            one MCTS thread whose every evaluation LibTorch spreads over
 //            the cores (intra-op threads)
-// compare and grid use model/alpha-zero.pt on CUDA.
+//   balance-cpu, balance-gpu: load balance. Times 8 and 12 MCTS workers
+//            that each evaluate on one CPU core (direct), or the serial
+//            search and 16 workers x batch 16 on the GPU, and also writes
+//            every worker's own playout count and phase times to
+//            <csv minus .csv>_workers.csv
+// compare, grid and balance-gpu use model/alpha-zero.pt on CUDA.
 
 #include <algorithm>
 #include <chrono>
@@ -134,7 +140,11 @@ int main(int argc, char** argv) {
   const std::string csv_path = argc > 3 ? argv[3] : "search_stats.csv";
   const std::string mode = argc > 4 ? argv[4] : "compare";
   const bool grid = mode == "grid";
-  const bool cpu = mode == "cpu";
+  const bool balance_cpu = mode == "balance-cpu";
+  const bool balance_gpu = mode == "balance-gpu";
+  const bool balance = balance_cpu || balance_gpu;
+  const bool cpu_grid = mode == "cpu";
+  const bool cpu = cpu_grid || balance_cpu;
 
   std::vector<Config> configs;
   // Paired comparisons: {a, b} reports time(a) / time(b).
@@ -151,7 +161,11 @@ int main(int argc, char** argv) {
   int direct_index[kNumCores];
   int intra_index[kNumCores];
 
-  if (cpu) {
+  if (balance_cpu) {
+    configs = {Direct(8, playouts), Direct(12, playouts)};
+  } else if (balance_gpu) {
+    configs = {Workers(1, 1, playouts), Workers(16, 16, playouts)};
+  } else if (cpu) {
     for (int i = 0; i < kNumCores; ++i) {
       direct_index[i] = static_cast<int>(configs.size());
       configs.push_back(Direct(kCores[i], playouts));
@@ -217,6 +231,19 @@ int main(int argc, char** argv) {
            "selection_ms,expansion_ms,evaluation_ms,inference_ms,backup_ms,"
            "torch_threads\n";
 
+    // balance modes: one row per worker per search. "ms" is the wall time of
+    // the whole search; a worker's busy time is the sum of its phases.
+    std::ofstream workers_csv;
+    if (balance) {
+      std::string path = csv_path;
+      if (path.size() > 4 && path.substr(path.size() - 4) == ".csv") {
+        path.resize(path.size() - 4);
+      }
+      workers_csv.open(path + "_workers.csv");
+      workers_csv << "round,config,worker,ms,playouts,collisions,selection_ms,"
+                     "expansion_ms,evaluation_ms,backup_ms\n";
+    }
+
     std::vector<std::vector<double>> times(configs.size());
     std::vector<SearchTiming> totals(configs.size());
     for (int round = 0; round < rounds; ++round) {
@@ -225,11 +252,21 @@ int main(int argc, char** argv) {
         use_torch_threads(configs[c]);
         MCTS mcts(options);
         SearchTiming timing;
+        std::vector<SearchTiming> worker_timings;
         const Clock::time_point start = Clock::now();
-        mcts.Search(position, evaluator, &timing);
+        mcts.Search(position, evaluator, &timing,
+                    balance ? &worker_timings : nullptr);
         const double ms =
             std::chrono::duration<double, std::milli>(Clock::now() - start)
                 .count();
+        for (size_t w = 0; w < worker_timings.size(); ++w) {
+          const SearchTiming& t = worker_timings[w];
+          workers_csv << round << ",\"" << configs[c].name << "\"," << w
+                      << "," << ms << "," << t.playouts << ","
+                      << t.collisions << "," << t.selection_ms << ","
+                      << t.expansion_ms << "," << t.evaluation_ms << ","
+                      << t.backup_ms << "\n";
+        }
         times[c].push_back(ms);
         totals[c] += timing;
         csv << round << ",\"" << configs[c].name << "\","
@@ -329,7 +366,7 @@ int main(int argc, char** argv) {
       }
       std::cout << std::right << "\n";
     }
-    if (cpu) {
+    if (cpu_grid) {
       // Speedup over one thread on one core, and efficiency = speedup / cores.
       const double serial = Summarize(times[direct_index[0]]).mean;
       std::cout << "\nsame cores, two ways: speedup over 1 core "

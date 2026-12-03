@@ -1048,14 +1048,22 @@ void ParallelSearchSpreadsWorkers() {
     BatchRecorder evaluator;
 
     SearchTiming timing;
+    std::vector<SearchTiming> worker_timings;
     const auto start = std::chrono::steady_clock::now();
-    search.Search(GamePosition(), evaluator, &timing);
+    search.Search(GamePosition(), evaluator, &timing, &worker_timings);
     const auto elapsed = std::chrono::steady_clock::now() - start;
 
     CHECK(elapsed < std::chrono::milliseconds(500));
     CHECK(search.CountInFlight() == 0);
 
     CHECK(timing.playouts == 16);
+    // Per-worker counts split the same total.
+    CHECK(worker_timings.size() == 8);
+    std::int64_t worker_playouts = 0;
+    for (const SearchTiming& worker : worker_timings) {
+      worker_playouts += worker.playouts;
+    }
+    CHECK(worker_playouts == 16);
     CHECK(timing.batches == static_cast<int>(evaluator.batches.size()));
     CHECK(timing.batched_positions == static_cast<int>(evaluator.positions()));
     CHECK(timing.collisions == (mode == ParallelMode::kNone ? 14 : 7));

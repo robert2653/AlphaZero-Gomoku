@@ -466,14 +466,18 @@ MCTS::MCTS(SearchOptions options) : options_(options) {
 
 MCTS::~MCTS() = default;
 
-std::vector<MoveVisits> MCTS::Search(const GamePosition& position,
-                                     PolicyValueEvaluator& evaluator,
-                                     SearchTiming* timing) {
+std::vector<MoveVisits> MCTS::Search(
+    const GamePosition& position, PolicyValueEvaluator& evaluator,
+    SearchTiming* timing, std::vector<SearchTiming>* worker_timings) {
   if (timing) *timing = {};
+  if (worker_timings) worker_timings->clear();
   if (position.is_terminal()) return {};
 
   if (options_.batch_source == BatchSource::kSequential) {
-    SearchSequential(position, evaluator, timing);
+    SearchTiming sequential_timing;
+    SearchSequential(position, evaluator, &sequential_timing);
+    if (timing) *timing = sequential_timing;
+    if (worker_timings) worker_timings->push_back(sequential_timing);
     return RootVisits();
   }
 
@@ -552,6 +556,11 @@ std::vector<MoveVisits> MCTS::Search(const GamePosition& position,
   }
   assert(CountInFlight() == 0);
 
+  if (worker_timings) {
+    for (const Worker& worker : workers) {
+      worker_timings->push_back(worker.timing());
+    }
+  }
   if (timing) {
     for (const Worker& worker : workers) *timing += worker.timing();
     if (queue) {

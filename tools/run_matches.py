@@ -13,6 +13,7 @@ Usage (from the repository root, after building):
     python3 tools/run_matches.py [games] [matchup ...]
     python3 tools/run_matches.py --paired [pairs] [matchup ...]
     python3 tools/run_matches.py --paired-cpu [pairs] [matchup ...]
+    python3 tools/run_matches.py --paired-fixed [pairs] [matchup ...]
 
 --paired plays the PAIRED matchups with ./build/pair_match: every opening
 twice with colors swapped, scored per opening (0, 0.5 or 1 for player 1),
@@ -22,6 +23,11 @@ results/paired/<matchup>.csv and results/paired/summary.csv.
 --paired-cpu plays the PAIRED_CPU matchups the same way with the model on
 the CPU, each player with its own LibTorch intra-op thread count. Results go
 to results/paired_cpu/.
+
+--paired-fixed plays the PAIRED_FIXED matchups the same way (GPU), but every
+move searches a fixed number of playouts (PLAYOUTS) instead of a fixed time,
+so only the quality of the search counts, not its speed. Results go to
+results/paired_fixed/.
 """
 
 import csv
@@ -83,6 +89,16 @@ PAIRED = {
     "seq16_vs_serial": ({"parallel_mode": "wu_puct", **SEQUENTIAL16}, {}),
     "wu16_vs_seq16": ({"parallel_mode": "wu_puct", **WORKERS16},
                       {"parallel_mode": "wu_puct", **SEQUENTIAL16}),
+}
+
+
+# Fixed 800 playouts per move, GPU; player 1 is A, player 2 is B. Tests
+# whether 16 workers searching one tree decide as well as one thread, with
+# and without steering them apart.
+PAIRED_FIXED = {
+    "none16_vs_serial": ({"parallel_mode": "none", **WORKERS16}, {}),
+    "vl16_vs_serial": ({"parallel_mode": "virtual_loss", **WORKERS16}, {}),
+    "wu16_vs_serial": ({"parallel_mode": "wu_puct", **WORKERS16}, {}),
 }
 
 
@@ -170,18 +186,27 @@ def t95(n):
     return 1.96
 
 
-def run_paired(name, pairs, cpu=False):
+def run_paired(name, pairs, cpu=False, fixed=False):
     if cpu:
         player1, threads1, player2, threads2 = PAIRED_CPU[name]
         think_ms, out = PAIRED_CPU_THINK_MS, pathlib.Path("results/paired_cpu")
         extra = ["6", "2026", "cpu", str(threads1), str(threads2)]
+    elif fixed:
+        player1, player2 = PAIRED_FIXED[name]
+        out = pathlib.Path("results/paired_fixed")
+        extra = []
     else:
         player1, player2 = PAIRED[name]
         think_ms, out = PAIRED_THINK_MS, pathlib.Path("results/paired")
         extra = []
-    config = write_config(
-        {"search_limit": "think_time", "think_time_ms": think_ms, **player1},
-        {"search_limit": "think_time", "think_time_ms": think_ms, **player2})
+    if fixed:
+        config = write_config(playouts(**player1), playouts(**player2))
+    else:
+        config = write_config(
+            {"search_limit": "think_time", "think_time_ms": think_ms,
+             **player1},
+            {"search_limit": "think_time", "think_time_ms": think_ms,
+             **player2})
     out.mkdir(parents=True, exist_ok=True)
     csv_path = out / f"{name}.csv"
     (out / f"{name}.cfg").write_text("\n".join(config) + "\n")
@@ -210,13 +235,16 @@ def run_paired(name, pairs, cpu=False):
     return n, mean, half, both_a, n - both_a - both_b, both_b
 
 
-def main_paired(args, cpu=False):
+def main_paired(args, cpu=False, fixed=False):
     pairs = int(args[0]) if args and args[0].isdigit() else 150
-    table = PAIRED_CPU if cpu else PAIRED
+    table = PAIRED_CPU if cpu else PAIRED_FIXED if fixed else PAIRED
     names = [a for a in args if not a.isdigit()] or list(table)
     think_ms = PAIRED_CPU_THINK_MS if cpu else PAIRED_THINK_MS
+    if fixed:
+        think_ms = f"{PLAYOUTS} playouts"
     summary = pathlib.Path(
         "results/paired_cpu/summary.csv" if cpu
+        else "results/paired_fixed/summary.csv" if fixed
         else "results/paired/summary.csv")
     summary.parent.mkdir(parents=True, exist_ok=True)
     new_file = not summary.exists()
@@ -227,16 +255,18 @@ def main_paired(args, cpu=False):
                              "a_won_both", "split", "b_won_both",
                              "think_ms"])
         for name in names:
-            n, mean, half, both_a, split, both_b = run_paired(name, pairs,
-                                                              cpu)
+            n, mean, half, both_a, split, both_b = run_paired(
+                name, pairs, cpu, fixed)
             writer.writerow([name, n, f"{mean:.4f}", f"{half:.4f}", both_a,
                              split, both_b, think_ms])
             f.flush()
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("--paired", "--paired-cpu"):
-        main_paired(sys.argv[2:], cpu=sys.argv[1] == "--paired-cpu")
+    if len(sys.argv) > 1 and sys.argv[1] in ("--paired", "--paired-cpu",
+                                             "--paired-fixed"):
+        main_paired(sys.argv[2:], cpu=sys.argv[1] == "--paired-cpu",
+                    fixed=sys.argv[1] == "--paired-fixed")
         return
     games = int(sys.argv[1]) if len(sys.argv) > 1 else GAMES
     names = sys.argv[2:] or list(MATCHUPS)

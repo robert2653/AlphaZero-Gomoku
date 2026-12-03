@@ -5,12 +5,17 @@
 # Usage: experiments/run.sh <experiment> [--quick]
 #   gpu-grid     K threads x B batch timing table, GPU inference
 #   gpu-paired   paired-opening matches, GPU inference, 100 ms per move
+#   gpu-paired-fixed  paired-opening matches, GPU inference, 800 playouts per
+#                move: 16 workers with no / virtual-loss / WU-PUCT steering vs
+#                serial (PAIRS=n sets the number of openings, default 150)
 #   gpu-matches  alternating-color matches (fixed playouts and fixed time)
 #   cpu-speed    same cores two ways: MCTS threads vs LibTorch intra-op
 #   cpu-paired   paired-opening matches, CPU inference, 300 ms per move
 #   pool         four branches timed against each other (thread pool check)
 #   pool32       the same four branches at 16 and 32 threads, batch timeout
 #                1 ms (default) and 100 ms
+#   balance      load balance: playouts and busy time per worker thread, CPU
+#                (8 and 12 threads, direct, 400 playouts), GPU (16 x 16, 800)
 #   env          only record the machine and code
 # --quick runs a few rounds or games, to check that everything works; its
 # numbers are not meant to be compared.
@@ -27,8 +32,8 @@ QUICK=0
 export PATH=/snap/bin:/usr/local/cuda-13.0/bin:$PATH
 
 case $EXPERIMENT in
-  gpu-grid|gpu-paired|gpu-matches|cpu-speed|cpu-paired|pool|pool32|env) ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  gpu-grid|gpu-paired|gpu-paired-fixed|gpu-matches|cpu-speed|cpu-paired|pool|pool32|balance|env) ;;
+  *) sed -n '2,22p' "$0"; exit 2 ;;
 esac
 
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -114,6 +119,22 @@ case $EXPERIMENT in
     make_rundir
     pairs=$([[ $QUICK == 1 ]] && echo 3 || echo 300)
     python3 "$REPO/tools/run_matches.py" --paired "$pairs" | tee "$OUT/summary.txt"
+    ;;
+
+  gpu-paired-fixed)
+    build_repo
+    make_rundir
+    pairs=$([[ $QUICK == 1 ]] && echo 2 || echo "${PAIRS:-150}")
+    python3 "$REPO/tools/run_matches.py" --paired-fixed "$pairs" | tee "$OUT/summary.txt"
+    ;;
+
+  balance)
+    build_repo
+    make_rundir
+    rounds=$([[ $QUICK == 1 ]] && echo 2 || echo 20)
+    ./build/search_stats "$rounds" 400 "$OUT/cpu.csv" balance-cpu | tee "$OUT/summary.txt"
+    ./build/search_stats "$rounds" 800 "$OUT/gpu.csv" balance-gpu | tee -a "$OUT/summary.txt"
+    python3 "$REPO/experiments/balance_summary.py" "$OUT/cpu_workers.csv" "$OUT/gpu_workers.csv" | tee -a "$OUT/summary.txt"
     ;;
 
   gpu-matches)
